@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { normalizeTelemetry } from "@/domains/telemetry/edgeNormalizer";
 import { TelemetryFrameSchema } from "@/shared/schemas";
 
@@ -7,7 +8,7 @@ self.onmessage = (event: MessageEvent) => {
   if (!parsed.success) {
     self.postMessage({
       type: "telemetry-rejected",
-      errors: parsed.error.flatten(),
+      errors: z.flattenError(parsed.error),
     });
     return;
   }

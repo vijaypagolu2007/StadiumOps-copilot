@@ -71,9 +71,9 @@ const SafeTextSchema = z
 
 export const TelemetryFrameSchema = z.object({
   venueId: VenueIdSchema,
-  timestamp: z.string().datetime(),
+  timestamp: z.iso.datetime(),
   sequence: z.number().int().nonnegative(),
-  zones: z.record(ZoneIdSchema, z.number().min(0).max(100).nullable()),
+  zones: z.partialRecord(ZoneIdSchema, z.number().min(0).max(100).nullable()),
   waitMinutes: z.number().min(0).max(120),
   accessibleRouteCoverage: z.number().min(0).max(100),
   wasteDiversion: z.number().min(0).max(100),
@@ -88,7 +88,7 @@ export const CacheFingerprintSchema = z.object({
   language: z.string().min(2).max(12),
   mode: z.enum(["balanced", "safety", "fan", "sustainability"]),
   telemetryQuality: z.enum(["clean", "fallback"]),
-  densityBands: z.record(ZoneIdSchema, DensityBandSchema),
+  densityBands: z.partialRecord(ZoneIdSchema, DensityBandSchema),
   metricBands: z.object({
     risk: DensityBandSchema,
     wait: DensityBandSchema,
@@ -205,7 +205,7 @@ export const DecisionEnvelopeSchema = z.object({
     requiresSignature: z.boolean(),
     keyId: z.string().optional(),
     signature: z.string().optional(),
-    signedAt: z.string().datetime().optional(),
+    signedAt: z.iso.datetime().optional(),
   }),
   runtime: z.object({
     schemaVersion: z.literal("stadiumops.action.v1"),
@@ -213,7 +213,7 @@ export const DecisionEnvelopeSchema = z.object({
     fallbackState: z.enum(["not-needed", "local-rulebook"]),
     fingerprint: CacheFingerprintSchema,
     traceId: z.string(),
-    generatedAt: z.string().datetime(),
+    generatedAt: z.iso.datetime(),
   }),
 });
 

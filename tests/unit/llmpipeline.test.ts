@@ -193,4 +193,141 @@ describe("LLMPipeline", () => {
     const hasPhysicalBackup = decision.actions.some((a) => a.physicalBackup);
     expect(hasPhysicalBackup).toBe(true);
   });
+
+  it("returns validated provider response when DecisionEnvelopeSchema succeeds", async () => {
+    const validProviderDecision = {
+      id: "decision-llm-42",
+      venueId: "ny-nj" as const,
+      venueName: "New York New Jersey Stadium",
+      scenarioId: "gateSurge" as const,
+      language: "en",
+      fanMessage: "Please use South Gate for faster entry.",
+      metrics: { risk: 72, wait: 11, access: 95, waste: 74 },
+      multilingualMessages: [
+        {
+          language: "en",
+          label: "English",
+          channels: ["app", "led"] as ["app", "led"],
+          appText: "Please use South Gate.",
+          ledText: "Use South Gate.",
+          dir: "ltr" as const,
+        },
+      ],
+      verification: {
+        targetPercent: 12,
+        observedPercent: 0,
+        complianceRate: 0,
+        status: "awaiting" as const,
+        evidence: "Awaiting gate delta.",
+        nextAction: "Re-check in 10 minutes.",
+        lastChecked: "2026-06-15T18:00:00.000Z",
+      },
+      spatialChecks: {
+        accessibleAssistanceSafe: true,
+        recommendation: "South Gate step-free route clear.",
+        routes: [
+          {
+            id: "south-west-stepfree",
+            label: "South Gate to West Concourse",
+            status: "clear" as const,
+            zones: ["south", "west"] as Array<"south" | "west">,
+            blockers: [],
+          },
+        ],
+      },
+      edgeAlerts: [
+        {
+          id: "density-east",
+          priority: "critical" as const,
+          title: "East density above 90%",
+          summary: "Edge rule triggered.",
+          zoneId: "east" as const,
+        },
+      ],
+      grounding: [
+        {
+          id: "chunk-1",
+          version: "1.0.0",
+          tags: ["gateSurge"],
+          text: "East gate topology allows overflow lanes.",
+          sourceUri: "kb://ny-nj/east",
+          score: 4,
+        },
+      ],
+      guardrails: {
+        blocked: false,
+        passed: true,
+        score: 0,
+        issues: [],
+        canaryLeaked: false,
+        rateLimited: false,
+      },
+      actions: [
+        {
+          id: "gateSurge-1",
+          priority: "critical" as const,
+          title: "Open East overflow lanes",
+          dispatch: "Deploy 12 staff to E4-E7.",
+          channel: "radio" as const,
+          requiresApproval: true,
+          physicalBackup: false,
+        },
+      ],
+      dispatchLock: {
+        status: "locked" as const,
+        requiresSignature: true,
+      },
+      runtime: {
+        schemaVersion: "stadiumops.action.v1" as const,
+        generationMode: "llm-tool-call" as const,
+        fallbackState: "not-needed" as const,
+        fingerprint: {
+          schemaVersion: "stadiumops.cache-key.v2" as const,
+          venueId: "ny-nj" as const,
+          scenarioId: "gateSurge" as const,
+          language: "en",
+          mode: "balanced" as const,
+          telemetryQuality: "clean" as const,
+          densityBands: { east: "critical" as const },
+          metricBands: {
+            risk: "high" as const,
+            wait: "watch" as const,
+            access: "low" as const,
+            waste: "low" as const,
+          },
+          verification: {
+            status: "awaiting" as const,
+            complianceBand: "low" as const,
+          },
+          edgeAlertIds: ["density-east"],
+        },
+        traceId: "trace-llm-42",
+        generatedAt: "2026-06-15T18:00:00.000Z",
+      },
+    };
+
+    const validProvider: ModelProvider = {
+      generate: vi.fn().mockResolvedValue(validProviderDecision),
+    };
+    const pipeline = new LLMPipeline(validProvider, mockAuditChain);
+    const decision = await pipeline.generateDecision(baseInput);
+
+    expect(decision.id).toBe("decision-llm-42");
+    expect(decision.runtime.generationMode).toBe("llm-tool-call");
+    expect(decision.runtime.fallbackState).toBe("not-needed");
+  });
+
+  it("falls back to local rulebook when provider output fails DecisionEnvelopeSchema", async () => {
+    const invalidProvider: ModelProvider = {
+      generate: vi.fn().mockResolvedValue({
+        id: "decision-bad",
+        fanMessage: "<script>alert(1)</script>",
+      }),
+    };
+    const pipeline = new LLMPipeline(invalidProvider, mockAuditChain);
+    const decision = await pipeline.generateDecision(baseInput);
+
+    expect(decision.id).not.toBe("decision-bad");
+    expect(decision.actions[0]?.id).toBe("gateSurge-local-playbook");
+  });
 });
