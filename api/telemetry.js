@@ -6,18 +6,25 @@ import {
   traceId,
 } from "./_shared.js";
 
+function isValidDensity(value) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+}
+
 export default async function handler(req, res) {
   if (!requireMethod(req, res, "POST")) return;
   if (!requireSameOrigin(req, res)) return;
   const body = await readJson(req, res);
   if (!body) return;
-  const zones = body.zones || {};
+  const zones =
+    body.zones && typeof body.zones === "object" && !Array.isArray(body.zones)
+      ? body.zones
+      : {};
   const alerts = Object.entries(zones)
-    .filter(([, value]) => typeof value !== "number" || value >= 90)
+    .filter(([, value]) => !isValidDensity(value) || value >= 90)
     .map(([zone, value]) => ({
-      id: typeof value === "number" ? `density-${zone}` : `fallback-${zone}`,
+      id: isValidDensity(value) ? `density-${zone}` : `fallback-${zone}`,
       zone,
-      priority: typeof value === "number" && value >= 90 ? "critical" : "high",
+      priority: isValidDensity(value) && value >= 90 ? "critical" : "high",
     }));
 
   json(res, 200, {

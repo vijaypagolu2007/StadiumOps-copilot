@@ -7,6 +7,12 @@ import {
   zoneKeys,
   authorizedOperatorSessions
 } from "@/shared/data";
+import { DecisionEnvelopeSchema } from "@/shared/schemas";
+import {
+  AdversarialScanner,
+  detectEmergencyAbstention,
+  sanitizeExternalText
+} from "@/domains/guardrails/AdversarialScanner";
 import type {
   VenueId,
   ScenarioId,
@@ -21,7 +27,11 @@ import type {
   SpatialRouteCheck,
   RuntimeMetrics
 } from "@/shared/types";
-import { StoreState } from "@/store/useOpsStore";
+import type { StoreState } from "@/store/useOpsStore";
+
+const LIVE_DIRECTIVE_PATTERN =
+  /\b(right now|currently|current|live|tonight|today|this minute|exact wait|actual crowd|open now|delayed right now|status at|what is happening|weather right now)\b/i;
+const externalFeedScanner = new AdversarialScanner();
 
 /** Constrains a numeric value to a [min, max] range. */
 export function clamp(value: number, min: number, max: number) {
@@ -122,6 +132,19 @@ export function getMetrics(state: StoreState): RuntimeMetrics {
   const wave = (state.tick % 3) * 2;
   const feedbackRelief = Math.round((state.feedback.eastRelief + state.feedback.transitRelief + state.feedback.accessBoost) / 4);
   const corruptionPenalty = state.corruption ? 5 : 0;
+  if (
+    state.telemetryStatus === "connected" &&
+    state.liveTelemetryFrame &&
+    state.liveTelemetryFrame.venueId === state.venueId
+  ) {
+    const validZones = Object.values(state.liveTelemetryFrame.zones).filter(isValidPercent);
+    return {
+      risk: validZones.length ? Math.round(Math.max(...validZones)) : 0,
+      wait: clamp(Math.round(state.liveTelemetryFrame.waitMinutes), 0, 120),
+      access: clamp(Math.round(state.liveTelemetryFrame.accessibleRouteCoverage), 0, 100),
+      waste: clamp(Math.round(state.liveTelemetryFrame.wasteDiversion), 0, 100)
+    };
+  }
   return {
     risk: clamp(venue.baseRisk + scenario.riskBoost + mode.risk + wave + corruptionPenalty - feedbackRelief, 0, 100),
     wait: clamp(venue.baseWait + scenario.waitBoost + mode.wait + Math.round(wave / 2) + (state.corruption ? 2 : 0) - Math.round(state.feedback.transitRelief / 8), 0, 45),
@@ -131,6 +154,15 @@ export function getMetrics(state: StoreState): RuntimeMetrics {
 }
 
 export function getZones(state: StoreState) {
+  if (
+    state.telemetryStatus === "connected" &&
+    state.liveTelemetryFrame &&
+    state.liveTelemetryFrame.venueId === state.venueId
+  ) {
+    return Object.fromEntries(
+      zoneKeys.map(([key]) => [key, state.liveTelemetryFrame?.zones[key as ZoneId] ?? null])
+    ) as Record<ZoneId, number | null>;
+  }
   const scenario = getScenario(state.scenarioId);
   const shift = state.tick % 2 === 0 ? 0 : 4;
   const values = Object.fromEntries(
@@ -219,9 +251,139 @@ export function retrieveGrounding(state: StoreState, venue: any, scenario: any, 
     .slice(0, 4)
     .map((chunk) => ({
       id: chunk.id,
+      version: "2026.1",
+      tags: [...chunk.tags],
+      sourceUri: `kb://topology/${chunk.id}`,
       score: chunk.score,
-      text: chunk.text
+      text: sanitizeText(chunk.text)
     }));
+}
+
+export function hasVerifiedLiveContext(
+  publicFeeds: StoreState["publicFeeds"] | undefined
+): boolean {
+  if (!publicFeeds) return false;
+  return (
+    publicFeeds.weather.provenance.status === "live" ||
+    publicFeeds.alerts.provenance.status === "live" ||
+    publicFeeds.transit.provenance.status === "live"
+  );
+}
+
+export function isVenueSpecificLiveDirective(text: string): boolean {
+  return LIVE_DIRECTIVE_PATTERN.test(text);
+}
+
+/**
+ * Evaluates mandatory abstention triggers before any cache lookup, LLM call,
+ * or local rulebook action generation.
+ */
+export function evaluateCopilotAbstention(state: Partial<StoreState>): {
+  abstain: boolean;
+  reason: string | null;
+  category: string | null;
+} {
+  const combinedText = `${state.prompt ?? ""} ${state.operatorOverride ?? ""}`.trim();
+  const emergency = detectEmergencyAbstention(combinedText);
+  if (emergency.abstain) {
+    return emergency;
+  }
+
+  const hasLiveContext = hasVerifiedLiveContext(state.publicFeeds);
+  const telemetryMissing =
+    state.corruption === true ||
+    (state.telemetryStatus === "unavailable" &&
+      state.liveTelemetryFrame == null &&
+      isVenueSpecificLiveDirective(combinedText));
+
+  if (
+    telemetryMissing &&
+    !hasLiveContext &&
+    isVenueSpecificLiveDirective(combinedText)
+  ) {
+    return {
+      abstain: true,
+      category: "insufficient-evidence",
+      reason:
+        "Abstained: telemetry is missing or corrupt and no verified live public feed context is available to answer this venue-specific live directive."
+    };
+  }
+
+  return { abstain: false, reason: null, category: null };
+}
+
+function buildPublicFeedGroundingChunks(
+  publicFeeds: StoreState["publicFeeds"] | undefined
+): { chunks: RetrievalChunk[]; issues: string[] } {
+  if (!publicFeeds) return { chunks: [], issues: [] };
+  const chunks: RetrievalChunk[] = [];
+  const issues: string[] = [];
+
+  if (publicFeeds.weather.data && publicFeeds.weather.provenance.status !== "unavailable") {
+    const w = publicFeeds.weather.data;
+    chunks.push({
+      id: "live-weather-context",
+      version: "2026.2",
+      tags: ["weather", publicFeeds.weather.provenance.status],
+      sourceUri: publicFeeds.weather.provenance.sourceUrl,
+      score: 3,
+      text: sanitizeExternalText(
+        `Weather (${publicFeeds.weather.provenance.status}): ${w.temperatureC}°C, ${w.weatherLabel}, wind ${w.windSpeedKmh} km/h (gusts ${w.windGustsKmh} km/h), precip ${w.precipitationMm} mm.`,
+        400
+      ).text
+    });
+  }
+
+  if (publicFeeds.alerts.data && publicFeeds.alerts.data.alerts.length > 0) {
+    const safeHeadlines: string[] = [];
+    for (const alert of publicFeeds.alerts.data.alerts.slice(0, 3)) {
+      const headline = sanitizeExternalText(alert.headline, 180);
+      if (headline.flagged) {
+        issues.push(`Untrusted NWS alert text flagged (${headline.issues.join(", ")})`);
+      } else if (headline.text) {
+        safeHeadlines.push(headline.text);
+      }
+    }
+    if (safeHeadlines.length > 0) {
+      chunks.push({
+        id: "live-nws-alerts",
+        version: "2026.2",
+        tags: ["alerts", "nws", publicFeeds.alerts.provenance.status],
+        sourceUri: publicFeeds.alerts.provenance.sourceUrl,
+        score: 4,
+        text: sanitizeExternalText(
+          `Untrusted NWS alert data (${publicFeeds.alerts.data.activeCount} active): ${safeHeadlines.join(" | ")}`,
+          600
+        ).text
+      });
+    }
+  }
+
+  if (publicFeeds.transit.data && publicFeeds.transit.data.supported) {
+    const t = publicFeeds.transit.data;
+    const safeHeaders: string[] = [];
+    for (const alert of t.alerts.slice(0, 3)) {
+      const header = sanitizeExternalText(alert.header, 160);
+      if (header.flagged) {
+        issues.push(`Untrusted GTFS-RT alert text flagged (${header.issues.join(", ")})`);
+      } else if (header.text) {
+        safeHeaders.push(header.text);
+      }
+    }
+    chunks.push({
+      id: "live-transit-gtfsrt",
+      version: "2026.2",
+      tags: ["transit", "gtfs-rt", publicFeeds.transit.provenance.status],
+      sourceUri: publicFeeds.transit.provenance.sourceUrl,
+      score: 4,
+      text: sanitizeExternalText(
+        `Untrusted ${t.provider} GTFS-RT data: ${t.activeVehicleCount} vehicles (${t.relevantVehicleCount} venue-relevant), ${t.activeAlertCount} alerts (${t.relevantAlertCount} relevant).${safeHeaders.length ? ` ${safeHeaders.join(" | ")}` : ""}`,
+        600
+      ).text
+    });
+  }
+
+  return { chunks, issues };
 }
 
 /**
@@ -316,7 +478,8 @@ export function buildMultilingualMessages(scenarioId: string) {
       label: bundle.label,
       channels: ["app", "led"] as ("app" | "led")[],
       appText,
-      ledText: appText
+      ledText: appText,
+      dir: (language === "ar" ? "rtl" : "ltr") as "ltr" | "rtl"
     };
   });
 }
@@ -347,7 +510,7 @@ export function checkSpatialAccessibility(zoneValues: Record<string, number | nu
       .filter((zone) => zone.band === "critical" || zone.band === "fallback");
     return {
       ...route,
-      status: blockers.length ? "blocked_or_uncertain" : "clear",
+      status: blockers.length ? "blocked" : "clear",
       blockers
     };
   });
@@ -450,26 +613,52 @@ export function buildDecision(state: StoreState, source: string): DecisionEnvelo
   const metric = getMetrics(state);
   const zoneValues = getZones(state);
   const edgeAlerts = computeEdgeAlerts(zoneValues, metric);
-  const grounding = retrieveGrounding(state, venue, scenario, edgeAlerts);
-  const overrideText = state.operatorOverride.trim();
-  const guardrail = redTeamOverride(overrideText, state, edgeAlerts);
+  const feedContext = buildPublicFeedGroundingChunks(state.publicFeeds);
+  const grounding = [...retrieveGrounding(state, venue, scenario, edgeAlerts), ...feedContext.chunks];
+  const promptText = (state.prompt ?? "").trim();
+  const overrideText = (state.operatorOverride ?? "").trim();
+  const combinedOperatorText = `${promptText} ${overrideText}`.trim();
+
+  const redTeam = redTeamOverride(overrideText, state, edgeAlerts);
+  const scanResult = externalFeedScanner.scan(combinedOperatorText, {
+    operatorSessionId: "ops-supervisor-demo",
+    overrideCountLastMinute: 1
+  });
+  const mergedIssues = [
+    ...new Set([
+      ...redTeam.issues,
+      ...scanResult.issues,
+      ...feedContext.issues,
+      ...(state.externalFeedSecurity?.issues ?? [])
+    ])
+  ].map((issue) => sanitizeExternalText(issue, 300).text).filter(Boolean);
+
+  if (feedContext.issues.length > 0 || (state.externalFeedSecurity?.flaggedCount ?? 0) > 0) {
+    edgeAlerts.push({
+      id: "external-feed-sanitized",
+      priority: "high",
+      title: "Untrusted external feed text sanitized",
+      summary: "Suspicious instructions were stripped from external NWS or GTFS-RT alert text before grounding."
+    });
+  }
+
+  const guardrail: GuardrailResult = {
+    blocked: redTeam.blocked || scanResult.blocked,
+    passed: redTeam.passed && scanResult.passed && feedContext.issues.length === 0,
+    issues: mergedIssues,
+    score: Math.min(100, (scanResult.score ?? 0) + (redTeam.blocked ? 30 : 0)),
+    canaryLeaked: Boolean(scanResult.canaryLeaked),
+    rateLimited: Boolean(scanResult.rateLimited)
+  };
+
   const lang = translations[state.language] || translations["en"];
   const spatialChecks = checkSpatialAccessibility(zoneValues, state.scenarioId);
-  const fanMessage = applySpatialMessageGuard(lang[state.scenarioId] || translations["en"][state.scenarioId], spatialChecks);
   const multilingualMessages = buildMultilingualMessages(state.scenarioId);
   const verification = buildVerificationPlan(state, zoneValues, metric);
   const latencyTriggeredFallback = state.llmLatencyMs > 3000;
   const effectiveApiDegraded = state.apiDegraded || latencyTriggeredFallback;
-  const baseActions = effectiveApiDegraded
-    ? localFallbackActions(scenario, state.scenarioId, edgeAlerts)
-    : scenarioActionsToObjects(scenario, state.scenarioId);
-  
-  const actions = addVerificationActions(
-    addMultilingualDispatch(enforceMultimodalBackups(baseActions, state.scenarioId), multilingualMessages, state.scenarioId),
-    verification,
-    state.scenarioId
-  );
-  
+  const abstention = evaluateCopilotAbstention(state);
+
   const fingerprint = {
     schemaVersion: "stadiumops.cache-key.v2",
     venueId: state.venueId,
@@ -494,8 +683,73 @@ export function buildDecision(state: StoreState, source: string): DecisionEnvelo
   };
 
   const now = Date.now();
-  
-  return {
+  const traceId = `trace-${state.venueId}-${state.scenarioId}-${now}`;
+
+  if (abstention.abstain) {
+    const reason =
+      abstention.reason ??
+      "Abstained due to insufficient evidence or safety policy.";
+    const abstainedEnvelope: DecisionEnvelope = {
+      id: `decision-${state.scenarioId}-${now}`,
+      scenarioId: state.scenarioId as ScenarioId,
+      venueId: state.venueId as VenueId,
+      venueName: `${venue.stadium}, ${venue.city}`,
+      language: state.language,
+      fanMessage:
+        "Automated guidance paused. Follow on-site venue staff and official emergency authorities.",
+      abstained: true,
+      abstentionReason: reason,
+      multilingualMessages,
+      verification,
+      spatialChecks,
+      metrics: metric,
+      edgeAlerts,
+      grounding,
+      guardrails: guardrail,
+      actions: [],
+      dispatchLock: {
+        status: "locked",
+        requiresHmac: false,
+        requiresSignature: true,
+        authorizedOperatorRoles: Object.keys(authorizedOperatorSessions),
+        lastDispatchResult: "abstained_no_dispatch"
+      },
+      runtime: {
+        source: "abstention",
+        cacheHit: false,
+        cacheAgeSeconds: 0,
+        fingerprint,
+        cacheKeySchema: "structured-band-fuzzy-v2",
+        generatedAt: new Date(now).toISOString(),
+        schemaVersion: "stadiumops.action.v1",
+        generationMode: "abstained-insufficient-evidence",
+        fallbackState: "abstained",
+        fallbackReason: abstention.category ?? "abstention",
+        traceId,
+        schemaValid: true,
+        schemaErrors: []
+      }
+    };
+    const parsed = DecisionEnvelopeSchema.safeParse(abstainedEnvelope);
+    abstainedEnvelope.runtime.schemaValid = parsed.success;
+    abstainedEnvelope.runtime.schemaErrors = parsed.success
+      ? []
+      : parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`);
+    return abstainedEnvelope;
+  }
+
+  const fanMessage = applySpatialMessageGuard(lang[state.scenarioId] || translations["en"][state.scenarioId], spatialChecks);
+  const baseActions = effectiveApiDegraded
+    ? localFallbackActions(scenario, state.scenarioId, edgeAlerts)
+    : scenarioActionsToObjects(scenario, state.scenarioId);
+
+  const actions = addVerificationActions(
+    addMultilingualDispatch(enforceMultimodalBackups(baseActions, state.scenarioId), multilingualMessages, state.scenarioId),
+    verification,
+    state.scenarioId
+  );
+
+  const envelope: DecisionEnvelope = {
     id: `decision-${state.scenarioId}-${now}`,
     scenarioId: state.scenarioId as ScenarioId,
     venueId: state.venueId as VenueId,
@@ -513,6 +767,7 @@ export function buildDecision(state: StoreState, source: string): DecisionEnvelo
     dispatchLock: {
       status: "locked",
       requiresHmac: actions.some((action) => action.requiresApproval),
+      requiresSignature: true,
       authorizedOperatorRoles: Object.keys(authorizedOperatorSessions),
       lastDispatchResult: "not_attempted"
     },
@@ -527,10 +782,19 @@ export function buildDecision(state: StoreState, source: string): DecisionEnvelo
       generationMode: effectiveApiDegraded ? "local-rule-state-machine" : "llm-tool-call",
       fallbackState: effectiveApiDegraded ? "local-rulebook" : "not-needed",
       fallbackReason: latencyTriggeredFallback ? `llm-latency-${state.llmLatencyMs}ms` : state.apiDegraded ? "manual-api-degraded-toggle" : "none",
+      traceId,
       schemaValid: true,
       schemaErrors: []
     }
   };
+
+  const parsed = DecisionEnvelopeSchema.safeParse(envelope);
+  envelope.runtime.schemaValid = parsed.success;
+  envelope.runtime.schemaErrors = parsed.success
+    ? []
+    : parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`);
+
+  return envelope;
 }
 
 export function simpleHash(text: string) {

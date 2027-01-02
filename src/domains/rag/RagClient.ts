@@ -18,10 +18,6 @@ export class RagClient {
     if (existing) return existing;
 
     const request = new Promise<RetrievalChunk[]>((resolve, reject) => {
-      const timeout = window.setTimeout(
-        () => reject(new Error("RAG worker timeout")),
-        750,
-      );
       const listener = (event: MessageEvent) => {
         if (event.data.key !== key) return;
         window.clearTimeout(timeout);
@@ -29,12 +25,16 @@ export class RagClient {
         this.#pending.delete(key);
         resolve(event.data.chunks);
       };
+      const timeout = window.setTimeout(() => {
+        this.worker.removeEventListener("message", listener);
+        this.#pending.delete(key);
+        reject(new Error("RAG worker timeout"));
+      }, 750);
       this.worker.addEventListener("message", listener);
       this.worker.postMessage({ key, type: "rag-query", input });
     });
 
     this.#pending.set(key, request);
-    window.setTimeout(() => this.#pending.delete(key), 100);
     return request;
   }
 }

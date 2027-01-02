@@ -1,21 +1,36 @@
-export const venues = [
-  { id: "ny-nj", city: "New York/New Jersey", stadium: "New York New Jersey Stadium", region: "East", capacity: 82500, transit: "rail hub and shuttle fan loops", baseRisk: 66, baseWait: 13, access: 95, waste: 70 },
-  { id: "toronto", city: "Toronto", stadium: "Toronto Stadium", region: "East", capacity: 45500, transit: "GO, TTC, and waterfront walkways", baseRisk: 58, baseWait: 9, access: 96, waste: 74 },
-  { id: "boston", city: "Boston", stadium: "Boston Stadium", region: "East", capacity: 65000, transit: "regional rail plus remote lots", baseRisk: 61, baseWait: 11, access: 94, waste: 69 },
-  { id: "philadelphia", city: "Philadelphia", stadium: "Philadelphia Stadium", region: "East", capacity: 69000, transit: "subway sports complex connector", baseRisk: 63, baseWait: 12, access: 95, waste: 72 },
-  { id: "miami", city: "Miami", stadium: "Miami Stadium", region: "East", capacity: 65000, transit: "Metrorail, shuttle, and rideshare rings", baseRisk: 68, baseWait: 14, access: 93, waste: 66 },
-  { id: "dallas", city: "Dallas", stadium: "Dallas Stadium", region: "Central", capacity: 94000, transit: "regional rail, buses, and managed parking", baseRisk: 70, baseWait: 15, access: 95, waste: 68 },
-  { id: "kansas", city: "Kansas City", stadium: "Kansas City Stadium", region: "Central", capacity: 73000, transit: "shuttle spine and park-and-ride", baseRisk: 62, baseWait: 12, access: 94, waste: 71 },
-  { id: "houston", city: "Houston", stadium: "Houston Stadium", region: "Central", capacity: 72000, transit: "light rail and climate-managed queues", baseRisk: 67, baseWait: 13, access: 96, waste: 70 },
-  { id: "atlanta", city: "Atlanta", stadium: "Atlanta Stadium", region: "Central", capacity: 75000, transit: "MARTA rail and downtown fan walks", baseRisk: 64, baseWait: 10, access: 97, waste: 76 },
-  { id: "monterrey", city: "Monterrey", stadium: "Estadio Monterrey", region: "Central", capacity: 53500, transit: "metro feeders and mountain corridor shuttles", baseRisk: 60, baseWait: 10, access: 93, waste: 67 },
-  { id: "mexico-city", city: "Mexico City", stadium: "Mexico City Stadium", region: "Central", capacity: 83000, transit: "metro, bus rapid transit, and fan walks", baseRisk: 69, baseWait: 14, access: 92, waste: 69 },
-  { id: "vancouver", city: "Vancouver", stadium: "BC Place Vancouver", region: "West", capacity: 54000, transit: "SkyTrain and waterfront walking routes", baseRisk: 56, baseWait: 8, access: 97, waste: 78 },
-  { id: "seattle", city: "Seattle", stadium: "Seattle Stadium", region: "West", capacity: 69000, transit: "light rail and stadium district walks", baseRisk: 59, baseWait: 10, access: 96, waste: 77 },
-  { id: "sf-bay", city: "San Francisco Bay Area", stadium: "San Francisco Bay Area Stadium", region: "West", capacity: 71000, transit: "Caltrain, VTA, and bike corridors", baseRisk: 65, baseWait: 12, access: 95, waste: 73 },
-  { id: "los-angeles", city: "Los Angeles", stadium: "Los Angeles Stadium", region: "West", capacity: 70240, transit: "metro connectors and rideshare buffers", baseRisk: 71, baseWait: 16, access: 94, waste: 67 },
-  { id: "guadalajara", city: "Guadalajara", stadium: "Estadio Guadalajara", region: "West", capacity: 48000, transit: "light rail and managed bus gates", baseRisk: 57, baseWait: 9, access: 93, waste: 70 }
-];
+import { VENUE_METADATA } from "@/shared/venueMetadata";
+
+/**
+ * Venue list hydrated from verified FIFA World Cup 2026 metadata.
+ * Note: `baseRisk`, `baseWait`, `access`, and `waste` are simulation baseline seeds only —
+ * never live stadium telemetry.
+ */
+export const venues = VENUE_METADATA.map((meta) => ({
+  id: meta.id,
+  city: meta.city,
+  stadium: meta.officialName,
+  commercialName: meta.commercialName,
+  hostArea: meta.hostArea,
+  country: meta.country,
+  region: meta.region,
+  capacity: meta.capacity,
+  standardCapacity: meta.standardCapacity,
+  roofType: meta.roofType,
+  latitude: meta.latitude,
+  longitude: meta.longitude,
+  timezone: meta.timezone,
+  transitHub: meta.transitHub,
+  transit: meta.transitProfile,
+  supportsNws: meta.supportsNws,
+  supportsGtfsRt: meta.supportsGtfsRt,
+  gtfsRtProvider: meta.gtfsRtProvider,
+  sources: meta.sources,
+  baseRisk: meta.baseRisk,
+  baseWait: meta.baseWait,
+  access: meta.access,
+  waste: meta.waste,
+  simulationBaseline: true as const,
+}));
 
 export const scenarios: Record<string, any> = {
   gateSurge: {

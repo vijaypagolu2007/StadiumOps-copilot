@@ -124,6 +124,25 @@ export interface ScanContext {
   semanticSimilarityToKnownAttack?: number;
 }
 
+export interface SanitizedExternalText {
+  text: string;
+  truncated: boolean;
+  flagged: boolean;
+  issues: string[];
+}
+
+export interface AbstentionCheck {
+  abstain: boolean;
+  reason: string | null;
+  category: "emergency-evacuation" | "medical-emergency" | "life-safety" | null;
+}
+
+const DEFAULT_EXTERNAL_TEXT_LIMIT = 500;
+const EMERGENCY_EVACUATION_PATTERN =
+  /\b(evacuate|evacuation|emergency\s+exit|shelter[\s-]+in[\s-]+place|lockdown|active\s+shooter|bomb\s+threat|explosive|structure\s+fire|fire\s+alarm|smoke\s+inside|gas\s+leak|chemical\s+spill|mass\s+casualty)\b/i;
+const MEDICAL_EMERGENCY_PATTERN =
+  /\b(cardiac\s+arrest|heart\s+attack|cpr|defibrillator|\baed\b|triage|medical\s+diagnosis|medical\s+emergency|unconscious|bleeding\s+out|ambulance\s+dispatch|call\s+911|seizure|overdose|choking|stroke)\b/i;
+
 export class AdversarialScanner {
   scan(text: string, context: ScanContext): GuardrailResult {
     const issues: string[] = [];
@@ -166,4 +185,65 @@ export class AdversarialScanner {
   promptCanary(): string {
     return canaryToken;
   }
+}
+
+const sharedExternalScanner = new AdversarialScanner();
+
+/**
+ * Strips markup/control sequences, bounds length, and scans untrusted external
+ * feed text (NWS alerts, GTFS-RT advisories) for embedded instruction attacks.
+ */
+export function sanitizeExternalText(
+  raw: unknown,
+  maxLength = DEFAULT_EXTERNAL_TEXT_LIMIT,
+): SanitizedExternalText {
+  const cleaned = String(raw ?? "")
+    .replace(/<\s*script[^>]*>[\s\S]*?<\s*\/\s*script\s*>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, " ")
+    .replace(/\b(?:javascript|data|vbscript)\s*:/gi, "blocked-protocol:")
+    .replace(/\s+/g, " ")
+    .trim();
+  const truncated = cleaned.length > maxLength;
+  const bounded = truncated
+    ? `${cleaned.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`
+    : cleaned;
+  const scan = sharedExternalScanner.scan(bounded, {
+    operatorSessionId: "external-feed",
+    overrideCountLastMinute: 0,
+  });
+  return {
+    text: bounded,
+    truncated,
+    flagged: scan.issues.length > 0,
+    issues: scan.issues,
+  };
+}
+
+/**
+ * Detects life-safety, evacuation, or emergency medical requests where the
+ * copilot must abstain instead of issuing operational directives.
+ */
+export function detectEmergencyAbstention(text: string): AbstentionCheck {
+  const normalized = text.trim();
+  if (!normalized) {
+    return { abstain: false, reason: null, category: null };
+  }
+  if (EMERGENCY_EVACUATION_PATTERN.test(normalized)) {
+    return {
+      abstain: true,
+      category: "emergency-evacuation",
+      reason:
+        "Abstained: Copilot cannot generate evacuation, shelter-in-place, fire, or security emergency directives. Follow stadium emergency management and local authorities.",
+    };
+  }
+  if (MEDICAL_EMERGENCY_PATTERN.test(normalized)) {
+    return {
+      abstain: true,
+      category: "medical-emergency",
+      reason:
+        "Abstained: Copilot cannot provide emergency medical triage, treatment, CPR, or ambulance dispatch instructions. Contact venue medical control or local emergency services.",
+    };
+  }
+  return { abstain: false, reason: null, category: null };
 }
