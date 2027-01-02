@@ -1,3 +1,9 @@
+const CONTROL_CHARS_REGEX = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const HTML_TAG_REGEX = /<[^>]*>/g;
+const SCRIPT_TAG_REGEX = /<\s*\/?\s*script[^>]*>/gi;
+const JAVASCRIPT_PROTOCOL_REGEX = /javascript\s*:/gi;
+const MULTI_WHITESPACE_REGEX = /\s+/g;
+
 export function json(res, statusCode, body) {
   res.statusCode = statusCode;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -64,4 +70,54 @@ export function requireEnv(keys) {
 
 export function traceId(req) {
   return req.headers["x-vercel-id"] || `local-${Date.now()}`;
+}
+
+export function getQueryParam(req, name) {
+  try {
+    const url = new URL(req.url || "/", "http://localhost");
+    return url.searchParams.get(name);
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeExternalText(value, maxLength = 400) {
+  if (typeof value !== "string") return "";
+  const cleaned = value
+    .replace(CONTROL_CHARS_REGEX, " ")
+    .replace(SCRIPT_TAG_REGEX, " ")
+    .replace(HTML_TAG_REGEX, " ")
+    .replace(JAVASCRIPT_PROTOCOL_REGEX, "")
+    .replace(MULTI_WHITESPACE_REGEX, " ")
+    .trim();
+  if (cleaned.length <= maxLength) return cleaned;
+  return `${cleaned.slice(0, Math.max(0, maxLength - 3)).trimEnd()}...`;
+}
+
+export function safeHttpsUrl(value, fallbackUrl) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    return fallbackUrl;
+  }
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "https:") return fallbackUrl;
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.toString();
+  } catch {
+    return fallbackUrl;
+  }
+}
+
+export function normalizeIsoTimestamp(value) {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  const trimmed = value.trim();
+  // Open-Meteo returns YYYY-MM-DDTHH:MM in GMT when timezone=GMT.
+  const candidate =
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(trimmed)
+      ? `${trimmed}Z`
+      : trimmed;
+  const parsedMs = Date.parse(candidate);
+  if (!Number.isFinite(parsedMs)) return null;
+  return new Date(parsedMs).toISOString();
 }

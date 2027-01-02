@@ -99,6 +99,7 @@ export interface MultilingualMessage {
   channels: Array<"app" | "led">;
   appText: string;
   ledText: string;
+  dir?: "ltr" | "rtl" | undefined;
 }
 
 export interface SpatialRouteCheck {
@@ -128,13 +129,15 @@ export interface ActionCommand {
   channel: DispatchChannel;
   requiresApproval: boolean;
   physicalBackup: boolean;
-  mapOverlay?: {
-    kind?: "lane" | "route" | "marker" | "zone" | undefined;
-    label: string;
-    from?: ZoneId | undefined;
-    to?: ZoneId | undefined;
-    zoneId?: ZoneId | undefined;
-  } | undefined;
+  mapOverlay?:
+    | {
+        kind?: "lane" | "route" | "marker" | "zone" | undefined;
+        label: string;
+        from?: ZoneId | undefined;
+        to?: ZoneId | undefined;
+        zoneId?: ZoneId | undefined;
+      }
+    | undefined;
 }
 
 export interface CacheFingerprint {
@@ -185,13 +188,15 @@ export interface DecisionEnvelope {
   venueName: string;
   language: string;
   fanMessage: string;
+  abstained?: boolean | undefined;
+  abstentionReason?: string | undefined;
   multilingualMessages: MultilingualMessage[];
   verification: FanVerification;
   spatialChecks: {
     accessibleAssistanceSafe: boolean;
     recommendation: string;
     routes: SpatialRouteCheck[];
-    selectedRouteId?: string;
+    selectedRouteId?: string | undefined;
   };
   metrics: RuntimeMetrics;
   edgeAlerts: EdgeAlert[];
@@ -229,9 +234,12 @@ export interface AuditEntry {
   signature: string;
   entryHash: string;
   actionCount: number;
+  keyId?: string | undefined;
+  verified?: boolean | undefined;
+  localOnly?: boolean | undefined;
   dispatchResult: {
     accepted: boolean;
     reason: string;
-    acceptedAt?: string;
+    acceptedAt?: string | undefined;
   };
 }

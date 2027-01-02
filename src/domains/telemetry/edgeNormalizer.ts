@@ -28,6 +28,14 @@ export function normalizeTelemetry(frame: TelemetryFrame): {
       });
     }
   }
+  if (frame.quality === "corrupt" && !alerts.some((a) => a.id.startsWith("fallback-"))) {
+    alerts.push({
+      id: "telemetry-quality-corrupt",
+      priority: "critical",
+      title: "Telemetry frame marked corrupt",
+      summary: "Upstream frame failed integrity checks; verify sensor status.",
+    });
+  }
   if (frame.accessibleRouteCoverage < 90) {
     alerts.push({
       id: "accessible-route-coverage",

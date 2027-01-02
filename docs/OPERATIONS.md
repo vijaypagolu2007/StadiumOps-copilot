@@ -1,67 +1,56 @@
 # Operations Runbooks
 
-## 1. Gate Surge
+Runbooks for operating StadiumOps Copilot v2.0 safely during live events, degraded feeds, and incident drills.
 
-Trigger: any gate or concourse zone reaches `critical` density.
+## 1. Gate Surge (Simulated or Live Telemetry)
 
-1. Confirm edge alert and sensor quality.
-2. Generate decision with RAG topology chunks.
-3. Verify spatial overlay for temporary lanes and redirect route.
-4. Approve signed public message.
-5. Re-check fan compliance within 10 minutes.
-6. If compliance is below target, escalate to physical intercept teams.
+Trigger: a gate or concourse zone reaches `critical` density (`>= 90%`).
 
-## 2. Accessibility Reroute
+1. Confirm whether Crowd Telemetry is `LIVE WS` or `SIMULATED` in the Data Health Strip.
+2. Check live Open-Meteo conditions, NWS alerts (US venues), and MBTA GTFS-RT alerts (Boston) for external context.
+3. Click **Generate plan** and verify recommended actions, physical backup flags, and Digital Twin route overlays.
+4. Confirm multilingual app/LED fan drafts (including RTL rendering for Arabic).
+5. Click **Approve & sign** to record a local Ed25519 approval entry before any human-executed dispatch.
+6. Click **Simulate next 10 min** (or monitor live frames) to inspect the historical trend chart and compliance status.
 
-Trigger: elevator outage or accessible route coverage below 90%.
+## 2. Evacuation, Fire, or Medical Emergency Request
 
-1. Run `SpatialRouter` route check.
-2. Require physical backup action in `DecisionEnvelope`.
-3. Dispatch mobility carts before digital-only route guidance.
-4. Publish app and LED guidance in all active venue languages.
-5. Log signed approval and facilities ticket.
+Trigger: operator asks for evacuation orders, medical triage, CPR, or emergency dispatch.
 
-## 3. LLM Latency Spike
+1. Expect Copilot to display the **Abstention Banner** (`abstained: true`, `actions: []`) and disable **Approve & sign**.
+2. Do **not** work around the abstention block. Escalate immediately to qualified Stadium Incident Command and local emergency services.
 
-Trigger: model call exceeds 3 seconds.
+## 3. Public Feed Outage, Rate Limit (429), or Stale Data
 
-1. Abort provider request.
-2. Execute local deterministic rulebook.
-3. Keep Ed25519 approval lock active.
-4. Mark runtime `fallbackState=local-rulebook`.
-5. Notify observability channel with trace ID and provider latency.
+Trigger: Data Health Strip shows `STALE` or `UNAVAILABLE` for Weather, NWS, or Transit.
 
-## 4. Telemetry Corruption
+1. Inspect the expandable provenance badge on the affected pill for `fetchedAt`, `sourceTimestamp`, `freshnessMs`, and error code (`http_429`, `http_500`, `upstream_timeout`, `malformed_json`, `invalid_feed_schema`).
+2. `api/_feedClient.js` retries 429/5xx up to 2 times (honoring `Retry-After` up to 2s) and serves stale-while-error snapshots when available while preserving the original `sourceTimestamp`.
+3. Wait for upstream recovery and click **Refresh Data**. Treat `STALE` data as advisory context only.
 
-Trigger: malformed, missing, or out-of-range zone values.
+## 4. Telemetry WebSocket Corruption or Disconnection
 
-1. Reject frame via `TelemetryFrameSchema` or mark fallback zone band.
-2. Use route graph and adjacent camera counts.
-3. Block raw corrupt telemetry from prompt context.
-4. Require operator note before public dispatch.
+Trigger: `Crowd Telemetry WebSocket` status reads `STALE`, `RECONNECTING`, or `UNAVAILABLE`, or the **Telemetry corruption** drill toggle is enabled.
 
-## 5. Network Partition During Approval
+1. Verify `TelemetryService` status and sequence-gap counter. Malformed or out-of-order frames are dropped at the Zod v4 boundary.
+2. If all zone telemetry is missing/corrupt and no verified live public context is present, Copilot abstains rather than guessing.
+3. Do not treat simulated zone percentages as live turnstile counts.
 
-Trigger: dispatch API or audit archive unreachable.
+## 5. Untrusted External Feed Injection Flagged
 
-1. Keep decision locked.
-2. Store local signed entry in IndexedDB pending queue.
-3. Use CRDT merge when connectivity resumes.
-4. Do not publish approval-required actions until signature verification succeeds.
+Trigger: `External text sanitizer` banner appears in Live Signals or Copilot.
 
-## Operational Metrics
+1. Review the affected NWS or GTFS-RT alert source externally before acting.
+2. Confirm flagged text was redacted as `[Redacted untrusted external text flagged by safety scanner]` or rejected at the Zod v4 schema boundary.
+3. Run the **In-browser regression suite** (10 checks) to verify client-side injection, canary, schema, abstention, and cache guards remain healthy.
 
-- `decisions_total`
-- `cache_hits_total`
-- `guardrail_blocks_total`
-- `approval_latency_ms`
-- `llm_fallback_total`
-- `fan_compliance_negative_total`
+## 6. Unsupported Browser Crypto (Ed25519)
 
-## Disaster Recovery
+Trigger: **Approve & sign** fails with `Cryptographic signing rejected`.
 
-- Primary: US-East
-- Secondary: US-West
-- Tertiary: EU-West
-- Route 53 health checks fail over in under 30 seconds.
-- Audit archive: 7-day hot retention, 1-year Glacier retention.
+1. Approval intentionally fails closed when `crypto.subtle` or Ed25519 is unavailable (no simulated-signature fallback).
+2. Switch to an updated Chromium/Firefox/Safari browser on HTTPS (or `127.0.0.1` localhost) to record local signed approvals.
+
+## Operational Caveat
+
+This repository does **not** ship a live Prometheus/Grafana collector, automated pager routing, or server-backed multi-region HA cluster. The `infra/` directory holds scaffold templates only.

@@ -16,13 +16,17 @@ export class DispatchApi {
       return { accepted: true, reason: "no_approval_required" };
     if (!signature)
       return { accepted: false, reason: "missing_ed25519_signature" };
-    const verified = await this.auditChain.verify(
-      decision,
-      signature,
-      operatorId,
-    );
-    return verified
-      ? { accepted: true, reason: "accepted_signed_payload" }
-      : { accepted: false, reason: "invalid_or_expired_signature" };
+    try {
+      const verified = await this.auditChain.verify(
+        decision,
+        signature,
+        operatorId,
+      );
+      return verified
+        ? { accepted: true, reason: "accepted_signed_payload" }
+        : { accepted: false, reason: "invalid_or_expired_signature" };
+    } catch {
+      return { accepted: false, reason: "ed25519_verification_error" };
+    }
   }
 }

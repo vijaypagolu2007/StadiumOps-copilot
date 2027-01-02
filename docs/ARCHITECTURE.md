@@ -1,102 +1,57 @@
 # Architecture
 
-## Goals
+StadiumOps Copilot v2.0 is a hybrid operational command center for FIFA World Cup 2026 venues. It combines **live verified public feeds** (weather, US official alerts, Boston MBTA GTFS-RT transit) with an explicitly labeled **local scenario simulation**, strict **Zod v4 contracts**, **Copilot abstention**, and **local Ed25519 human-in-the-loop approval signing**.
 
-StadiumOps Copilot is a real-time operational intelligence system for FIFA World Cup 2026 venues. It prioritizes safety, accessibility, observability, and human-approved public action.
-
-## C4 Context
+## System Context
 
 ```mermaid
-C4Context
-  title StadiumOps Copilot Context
-  Person(operator, "Venue Operator", "Approves public broadcasts and dispatches")
-  Person(volunteer, "Volunteer", "Receives localized instructions")
-  Person(fan, "Fan", "Receives app and LED guidance")
-  System(copilot, "StadiumOps Copilot", "Real-time GenAI command center")
-  System_Ext(edge, "Venue Edge Gateway", "Telemetry validation and threshold alerts")
-  System_Ext(transit, "Transit APIs", "Train, shuttle, and platform load")
-  System_Ext(llm, "LLM Providers", "Structured decision generation")
-  Rel(operator, copilot, "Uses")
-  Rel(edge, copilot, "Streams normalized telemetry")
-  Rel(copilot, llm, "Requests schema-constrained decisions")
-  Rel(copilot, transit, "Queries status")
-  Rel(copilot, fan, "Publishes signed guidance")
-  Rel(copilot, volunteer, "Dispatches tasks")
+flowchart LR
+  Operator["Venue Operator"] --> UI["Solid.js Command Center"]
+  UI -->|"HTTPS /api/*"| Proxy["Node.js API Proxy (api/*.js / Vercel)"]
+  Proxy -->|"GET forecast"| OpenMeteo["Open-Meteo API (16 venues)"]
+  Proxy -->|"GET active alerts"| NWS["NWS Alerts API (11 US venues)"]
+  Proxy -->|"GET Alerts.pb & VehiclePositions.pb"| MBTA["MBTA GTFS-RT (Boston only)"]
+  Proxy -->|"POST Responses API (optional)"| OpenAI["OpenAI API (server-side key)"]
+  UI -.->|"Authorized wss:// (optional)"| WS["Venue Edge Telemetry WS"]
+  UI -->|"No WS configured"| Sim["Local Scenario Simulator (SIMULATED)"]
 ```
 
-## C4 Container
+## Frontend & Core Store Architecture
 
 ```mermaid
-C4Container
-  title StadiumOps Copilot Containers
-  Container(web, "Dashboard", "Solid.js + TypeScript", "Operator UI and digital twin")
-  Container(edge, "Edge Workers", "Cloudflare/Vercel Edge", "Telemetry validation and cache warming")
-  Container(api, "Ops API", "Node.js", "RAG, LLM orchestration, dispatch, audit")
-  ContainerDb(pg, "Postgres + pgvector", "RDS", "Venue topology and embeddings")
-  ContainerDb(redis, "Redis", "ElastiCache", "Semantic cache and rate limits")
-  ContainerDb(s3, "S3 Audit Archive", "S3 + Glacier", "Immutable audit export")
-  Rel(web, api, "HTTPS/WebSocket")
-  Rel(edge, api, "Normalized frames")
-  Rel(api, pg, "Vector retrieval")
-  Rel(api, redis, "Cache and rate limit")
-  Rel(api, s3, "Replicates audit chain")
+flowchart TD
+  App["App.tsx + Theme (Dark/Light)"] --> Header["Header (grouped 16 venues, theme, refresh)"]
+  App --> Health["DataHealthStrip (venue metadata + 4 feed pills)"]
+  App --> KPI["KPIBar (Live Context vs SIMULATED Ops)"]
+  App --> Charts["ForecastChart (pure-SVG 12h weather + 24pt history)"]
+  App --> Twin["DigitalTwinPanel + DigitalTwin SVG"]
+  App --> Signals["LiveSignalsPanel (Public Feeds vs Simulated Ops)"]
+  App --> Copilot["CopilotPanel (controls, abstention banner, cache)"]
+  App --> Board["DecisionBoardPanel (actions, Ed25519 audit, regression)"]
+
+  Store["opsStore (Zustand vanilla)"] --> App
+  Store --> PublicClient["PublicDataClient (AbortController + Zod v4)"]
+  Store --> PlanClient["PlanClient (/api/plan + fallback)"]
+  Store --> Cache["SemanticCache (density-band TTL cache)"]
+  Store --> Decision["buildDecision() + Abstention checks"]
+  Store --> Scanner["AdversarialScanner + sanitizeExternalText"]
+  Store --> Audit["AuditChain (WebCrypto Ed25519) + DispatchApi"]
+  Store --> Telemetry["TelemetryService (hardened WSS client)"]
 ```
 
-## C4 Component
+## Key Design Decisions
 
-```mermaid
-C4Component
-  title StadiumOps Copilot Components
-  Container_Boundary(web, "Dashboard") {
-    Component(ui, "App.tsx", "Solid.js", "Operator UI and command workflow")
-    Component(twin, "DigitalTwin", "SVG Web Component", "Heatmap rendering and generated action overlays")
-    Component(store, "useOpsStore", "Zustand", "State management without context re-render storms")
-  }
-  Container_Boundary(edgeClient, "Client Workers") {
-    Component(telemetryWorker, "telemetry.worker.ts", "Web Worker", "Telemetry normalization and corruption handling")
-    Component(ragWorker, "rag.worker.ts", "Web Worker", "Vector scoring and retrieval coalescing")
-  }
-  Container_Boundary(api, "Ops API") {
-    Component(telemetry, "TelemetryService", "TypeScript", "Binary WebSocket ingestion and replay")
-    Component(rag, "RagClient", "TypeScript", "Venue topology retrieval")
-    Component(guard, "AdversarialScanner", "TypeScript", "Prompt injection, canary, rate-limit, and semantic attack checks")
-    Component(llmPipeline, "LLMPipeline", "TypeScript", "Structured tool-calling and local fallback rulebook")
-    Component(schema, "DecisionEnvelopeSchema", "Zod", "Runtime contract enforcement")
-    Component(dispatch, "DispatchApi", "TypeScript", "Signed dispatch acceptance gate")
-    Component(audit, "AuditChain", "WebCrypto Ed25519", "Hash-linked non-repudiable approvals")
-    Component(spatial, "SpatialRouter", "TypeScript", "Accessible route conflict checks")
-    Component(analytics, "Compliance", "TypeScript", "Closed-loop fan compliance metrics")
-  }
-  ContainerDb(pg, "Postgres + pgvector", "RDS", "Venue topology and embeddings")
-  ContainerDb(redis, "Redis", "ElastiCache", "Semantic cache and rate limits")
-  ContainerDb(s3, "S3 Audit Archive", "S3 + Glacier", "Immutable audit export")
+1. **Zero bloated UI/chart dependencies**: All charts (12-hour forecast + 24-point historical trend) and the interactive stadium digital twin are pure SVG components with keyboard navigation (`tabindex="0"`, Enter/Space) and `sr-only` accessible tables.
+2. **Strict provenance separation**: Every data point carries `status` (`live`, `simulated`, `historical`, `stale`, `unavailable`) and `quality` (`verified`, `degraded`, `unavailable`, `synthetic`). Unsupported feeds (e.g., NWS for CA/MX, GTFS-RT for 15 non-Boston venues) return explicit HTTP 200 `status: "unavailable"` envelopes instead of fabricated empty results.
+3. **Race-free async state**: Both `PublicDataClient.fetchVenuePublicContext()` and `opsStore.setVenue()` pair `AbortController` cancellation with a monotonic `venueRequestId` so slow responses from an earlier venue can never overwrite a newer venue.
+4. **Hardened GTFS-RT decoding with zero new deps**: `api/_gtfsRt.js` decodes real protobuf `FeedMessage` payloads using `@protobuf-ts/runtime`'s `BinaryReader` (already a dependency) with size, entity, timestamp, and wire-type bounds.
+5. **Defensive LLM & Abstention**:
+   - External feed text is treated as untrusted data (sanitized, Zod-validated, scanned by `AdversarialScanner`).
+   - Life-safety, evacuation, or medical requests—or missing/corrupt telemetry without verified live context—trigger explicit abstention (`abstained: true`, `actions: []`, `Approve & sign` disabled).
+   - `SemanticCache` caches only validated non-fallback, non-abstained responses.
+6. **Non-fakeable local approvals**: `AuditChain` uses real browser WebCrypto Ed25519 keys with SHA-256 hash chaining and fails closed if unsupported; the UI explicitly labels records `"local signed approval record — no automated dispatch"`.
+7. **Dual-theme accessible design system**: Dark slate (default) and high-contrast daylight Light mode persisted under `stadiumops.theme`, with `tabular-nums`, reduced-motion support, skip-to-content navigation, and responsive breakpoints down to 390px.
 
-  Rel(ui, store, "Reads/writes operational state")
-  Rel(store, twin, "Supplies densities and action overlays")
-  Rel(telemetry, telemetryWorker, "Offloads frame validation")
-  Rel(rag, ragWorker, "Offloads vector scoring")
-  Rel(llmPipeline, rag, "Retrieves grounded context")
-  Rel(llmPipeline, guard, "Validates operator overrides")
-  Rel(llmPipeline, schema, "Enforces structured decision JSON")
-  Rel(llmPipeline, spatial, "Checks accessible routes")
-  Rel(llmPipeline, analytics, "Uses compliance feedback")
-  Rel(dispatch, audit, "Verifies signed approvals")
-  Rel(rag, pg, "Reads topology chunks")
-  Rel(llmPipeline, redis, "Uses semantic cache")
-  Rel(audit, s3, "Exports audit chain")
-```
+## Local Dev/Preview API Parity
 
-## Code-Level Contracts
-
-- `TelemetryFrameSchema` rejects malformed sensor frames before state update.
-- `DecisionEnvelopeSchema` rejects unsafe strings, invalid actions, malformed cache keys, and missing dispatch locks.
-- `AuditChain` fails closed if WebCrypto is unavailable.
-- `LLMPipeline` falls back to local rulebook when latency exceeds 3 seconds or guardrails block generation.
-- `DigitalTwin` maps generated actions onto the SVG to reduce operator cognitive load.
-
-## Scaling Across 16 Venues
-
-- Venue-local edge gateways normalize telemetry.
-- Central Ops API keeps deterministic state machines available for degraded network modes.
-- Semantic cache uses structured density bands to reuse decisions across near-identical crowd patterns.
-- Audit chain exports to S3 with lifecycle retention and Glacier archival.
+`vite.config.ts` mounts all non-underscore `api/*.js` handlers using Node 24's `createRequire(import.meta.url)` inside both `configureServer` and `configurePreviewServer`, keeping Vite 6 `--configLoader runner` warning-free while matching Vercel serverless routes locally.
